@@ -207,6 +207,7 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
     linkedKeys: new Set(), // every link seen on a fetched page (rule 2 exception + coa_link check)
     pageText: new Map(), // urlKey -> tool output text, handed to the extractor
     coaWidgets: new Map(), // urlKey -> { url, title, provider } for pages with an embedded lab-report widget
+    links: [], // { url, text, from } for every link / report image / embed seen (used by the fast prefetch)
   }
   const linkedRaw = new Set()
   const isStore = (u) => u.hostname.replace(/^www\./, '') === baseHost
@@ -232,12 +233,12 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
   const markFetched = (...urls) => urls.forEach((u) => u && state.fetchedKeys.add(urlKey(u)))
   const budgetLine = () => `BUDGET: fetch_page ${state.fetches}/${limits.maxFetches}, read_pdf ${state.pdfs}/${limits.maxPdfs}`
 
-  async function fetchPage({ url }) {
+  async function fetchPage({ url }, { timeoutMs } = {}) {
     if (state.fetches >= limits.maxFetches) return { error: `fetch_page budget exhausted (${limits.maxFetches}/${limits.maxFetches}). Finish now with what you have.` }
     const check = checkUrl(url)
     if (check.error) return check
     state.fetches++
-    const res = await fetcher.get(check.url.href)
+    const res = await fetcher.get(check.url.href, timeoutMs ? { timeoutMs } : undefined)
     if (!res.ok) {
       state.fetched.push({ url: check.url.href, ok: false })
       return { error: `Could not load ${check.url.href} (${res.reason}). ${budgetLine()}.` }
@@ -294,6 +295,14 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
       } catch {}
     })
 
+    for (const l of [...mainLinks, ...chromeLinks]) state.links.push({ url: l.url, text: l.text, from: finalUrl })
+    for (const i of images) if (i.src) state.links.push({ url: i.src, text: i.alt || '(image)', from: finalUrl })
+    for (const f of frames) {
+      try {
+        state.links.push({ url: new URL(f, finalUrl).href, text: '(embedded frame)', from: finalUrl })
+      } catch {}
+    }
+
     const widget = detectCoaWidget(html)
     if (widget) state.coaWidgets.set(urlKey(finalUrl), { url: finalUrl, title, provider: widget })
 
@@ -330,12 +339,12 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
     return { text }
   }
 
-  async function readPdf({ url }) {
+  async function readPdf({ url }, { timeoutMs = 30000 } = {}) {
     if (state.pdfs >= limits.maxPdfs) return { error: `read_pdf budget exhausted (${limits.maxPdfs}/${limits.maxPdfs}). Record remaining documents as unread in notes.` }
     const check = checkUrl(url)
     if (check.error) return check
     state.pdfs++
-    const res = await fetcher.get(check.url.href, { timeoutMs: 30000, maxBytes: MAX_PDF_BYTES, accept: 'application/pdf,*/*' })
+    const res = await fetcher.get(check.url.href, { timeoutMs, maxBytes: MAX_PDF_BYTES, accept: 'application/pdf,*/*' })
     if (!res.ok) return { error: `Could not download the PDF (${res.reason}).` }
     const bytes = new Uint8Array(res.body)
     if (String.fromCharCode(...bytes.slice(0, 5)) !== '%PDF-') return { error: 'The URL did not return a PDF (it may be an HTML page or image; try fetch_page).' }

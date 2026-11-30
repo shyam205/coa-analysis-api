@@ -10,11 +10,17 @@ import { MAX_FETCHES, MAX_PDFS, runCrawler, runExtractor } from './agent/run.js'
 import { buildFindings, pruneEvidence } from './agent/evidence.js'
 import { scoreEvidence } from './agent/score.js'
 import { runEvaluator } from './agent/evaluator.js'
+import { prefetchStore } from './agent/prefetch.js'
 import { CATEGORIES, categoryKey } from '../shared/questions.js'
 
 export { AnalyzeError, normaliseUrl }
 
-const CRAWLER_SHARE = 0.6 // share of the scan time budget the crawler may use
+const CRAWLER_SHARE = 0.6 // share of the scan time budget the crawler may use (agent mode)
+// fast (default): code opens the likely pages + PDFs in parallel, then Agent 2 writes the evidence.
+// agent: the original Agent 1 crawl, turn by turn (more thorough, several minutes).
+const CRAWLER_MODE = (process.env.CRAWLER_MODE || 'fast').toLowerCase()
+// Time the agents aim for. After it, they are told to finish with what they have.
+const SCAN_TARGET_MS = Number(process.env.SCAN_TARGET_MS || (CRAWLER_MODE === 'fast' ? 35000 : 0))
 
 function looksPasswordProtected(res) {
   if (res.status === 401) return true
@@ -64,10 +70,15 @@ export async function runScan({ url, report, signal, deadline, log = () => {}, a
 
   const toolbox = createToolbox({ origin, fetcher, robots, maxFetches: MAX_FETCHES, maxPdfs: MAX_PDFS })
   const usage = { input: 0, output: 0, cache_read: 0, cache_write: 0, turns: 0 }
+  if (SCAN_TARGET_MS > 0) deadline = Math.min(deadline, started + SCAN_TARGET_MS)
   const crawlDeadline = started + (deadline - started) * CRAWLER_SHARE
   const ctx = { origin, toolbox, signal, report, log, usage }
 
-  const crawl = await crawler({ ...ctx, candidates, deadline: crawlDeadline })
+  const crawl =
+    CRAWLER_MODE === 'agent' || agents.runCrawler
+      ? await crawler({ ...ctx, candidates, deadline: crawlDeadline })
+      : await prefetchStore({ origin, candidates, toolbox, report, log })
+  log(`pages ready after ${((Date.now() - started) / 1000).toFixed(1)}s (${toolbox.state.fetches} pages, ${toolbox.state.pdfs} PDFs, mode ${agents.runCrawler ? 'test' : CRAWLER_MODE})`)
   if (!toolbox.state.fetchedKeys.size) {
     throw new AnalyzeError('We couldn’t open any pages on this store. It may block automated visits.', 422)
   }

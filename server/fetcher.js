@@ -8,8 +8,8 @@ const UA = 'Mozilla/5.0 (compatible; TrueBatchCOACheck/1.0)'
 const MAX_REDIRECTS = 5
 const DEFAULT_TIMEOUT_MS = 20000
 const DEFAULT_MAX_BYTES = 4 * 1024 * 1024
-const CONCURRENCY = 4
-const MAX_SITEMAPS = 10
+const CONCURRENCY = 8
+const MAX_SITEMAPS = 6
 const RETRY_STATUS = new Set([403, 429, 503])
 const RETRY_DELAYS_MS = [1500, 4000]
 
@@ -190,17 +190,21 @@ export async function readSitemaps(origin, robotsSitemaps, fetcher) {
   const queue = robotsSitemaps.length ? [...new Set(robotsSitemaps)] : [`${origin}/sitemap.xml`]
   const urls = []
   let fetched = 0
+  // Fetched in parallel batches (child sitemaps of an index are independent of each other).
   while (queue.length && fetched < MAX_SITEMAPS && urls.length < 10000) {
-    const smUrl = queue.shift()
-    fetched++
-    const r = await fetcher.getText(smUrl, { accept: 'application/xml,text/xml,*/*', maxBytes: 8 * 1024 * 1024 })
-    const xml = r.ok ? r.text : ''
-    if (!/<(urlset|sitemapindex)/i.test(xml)) continue
-    const locs = [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)/gi)].map((m) => m[1].replace(/&amp;/g, '&'))
-    if (/<sitemapindex/i.test(xml)) {
-      const score = (u) => (/page|coa|lab/i.test(u) ? 0 : /product/i.test(u) ? 1 : 2)
-      queue.push(...locs.sort((a, b) => score(a) - score(b)))
-    } else urls.push(...locs)
+    const batch = queue.splice(0, Math.min(4, MAX_SITEMAPS - fetched))
+    fetched += batch.length
+    const texts = await Promise.all(
+      batch.map((smUrl) => fetcher.getText(smUrl, { accept: 'application/xml,text/xml,*/*', maxBytes: 8 * 1024 * 1024, timeoutMs: 10000 }).then((r) => (r.ok ? r.text : ''))),
+    )
+    for (const xml of texts) {
+      if (!/<(urlset|sitemapindex)/i.test(xml)) continue
+      const locs = [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)/gi)].map((m) => m[1].replace(/&amp;/g, '&'))
+      if (/<sitemapindex/i.test(xml)) {
+        const score = (u) => (/page|coa|lab/i.test(u) ? 0 : /product/i.test(u) ? 1 : 2)
+        queue.push(...locs.sort((a, b) => score(a) - score(b)))
+      } else urls.push(...locs)
+    }
   }
   return urls
 }

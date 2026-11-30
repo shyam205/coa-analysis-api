@@ -46,7 +46,7 @@ ${SHARED_RULES}
 
 ## How to work
 1. Read the pages you were given.
-2. Open every COA document listed (up to the budget) and record its batch/lot, lab name, date, and whether it shows actual results.
+2. Some COA documents may already be read for you (their text is included). Open the other listed documents that look relevant (up to the budget, all in ONE reply), and record each document's batch/lot, lab name, date, and whether it shows actual results. If everything you need is already in the input, call report straight away.
 3. For each product page that was opened, record:
    - a link to a COA: yes or no
    - testing information on the page: yes or no

@@ -10,8 +10,8 @@ const MAX_PAGES = 60
 
 async function shopifyProducts(origin, fetcher) {
   const products = []
-  for (let page = 1; page <= 4; page++) {
-    const r = await fetcher.getText(`${origin}/products.json?limit=250&page=${page}`, { accept: 'application/json', maxBytes: 8 * 1024 * 1024 })
+  for (let page = 1; page <= 2; page++) {
+    const r = await fetcher.getText(`${origin}/products.json?limit=250&page=${page}`, { accept: 'application/json', maxBytes: 8 * 1024 * 1024, timeoutMs: 10000 })
     const raw = r.ok ? r.text : null
     if (!raw) break
     let json
@@ -30,7 +30,7 @@ async function shopifyProducts(origin, fetcher) {
   return products
 }
 
-/** @returns {Promise<{ text: string, isShopify: boolean, counts: object }>} */
+/** @returns {Promise<{ text: string, isShopify: boolean, counts: object, lists: { likelyPages: string[], otherPages: string[], likelyProducts: object[], otherProducts: object[] } }>} */
 export async function buildCandidates(origin, fetcher, robots) {
   const [sitemapUrls, products] = await Promise.all([readSitemaps(origin, robots.sitemaps, fetcher), shopifyProducts(origin, fetcher)])
 
@@ -78,6 +78,7 @@ export async function buildCandidates(origin, fetcher, robots) {
   return {
     text,
     isShopify: products.length > 0,
+    lists: { likelyPages, otherPages, likelyProducts, otherProducts },
     counts: { sitemap_urls: sitemapUrls.length, products_total: allProducts.length, likely_products: likelyProducts.length, pages_total: pages.length, likely_pages: likelyPages.length },
   }
 }

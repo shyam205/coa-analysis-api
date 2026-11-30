@@ -17,7 +17,9 @@ const strOrNull = (v, max = 120) => (typeof v === 'string' && v.trim() ? v.trim(
  */
 export function pruneEvidence(raw, state) {
   const ev = raw && typeof raw === 'object' ? raw : {}
-  const fetched = (u) => typeof u === 'string' && state.fetchedKeys.has(urlKey(u))
+  // Same host + path as a fetched URL also counts (models sometimes drop a ?v= cache-buster).
+  const fetchedPaths = new Set([...state.fetchedKeys].map((k) => k.split('?')[0]))
+  const fetched = (u) => typeof u === 'string' && (state.fetchedKeys.has(urlKey(u)) || fetchedPaths.has(urlKey(u).split('?')[0]))
   const seen = (u) => typeof u === 'string' && (state.fetchedKeys.has(urlKey(u)) || state.linkedKeys.has(urlKey(u)))
   const dropped = []
   const keep = (list, test, label) =>

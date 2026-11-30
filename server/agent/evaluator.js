@@ -6,7 +6,8 @@ import { EVALUATOR_PROMPT } from './prompt.js'
 import { CATEGORIES, QUESTIONS, questionOptions } from '../../shared/questions.js'
 import { urlKey } from './tools.js'
 
-const TIMEOUT_MS = Number(process.env.EVALUATOR_TIMEOUT_MS || 90000)
+const TIMEOUT_MS = Number(process.env.EVALUATOR_TIMEOUT_MS || 25000) // then the rule-based result is shown
+const THINKING = process.env.EVALUATOR_THINKING_LEVEL || 'minimal' // the scores are fixed; this agent only writes text
 const PRIORITIES = ['high', 'medium', 'low']
 const DIMS = ['avail', 'access', 'trace', 'present', 'internal']
 
@@ -118,7 +119,7 @@ async function callEvaluator(prompt, signal, log) {
       maxOutputTokens: 8000,
       abortSignal: signal,
     },
-  }, { log })
+  }, { log, thinking: THINKING })
   const candidate = response.candidates?.[0]
   const stop = !candidate || BLOCKED.has(candidate.finishReason) || response.promptFeedback?.blockReason ? 'blocked' : candidate.finishReason === 'MAX_TOKENS' ? 'max_tokens' : null
   return { stop, text: response.text || '' }

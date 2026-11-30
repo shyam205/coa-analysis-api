@@ -15,6 +15,12 @@ export const FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.
   .map((m) => m.trim())
   .filter((m) => m && m !== MODEL)
 
+// Lower thinking = much faster answers. Set GEMINI_THINKING_LEVEL to minimal | low | medium | high, or "off" to send nothing.
+const THINKING_LEVEL = (process.env.GEMINI_THINKING_LEVEL || 'low').trim().toUpperCase()
+const noThinking = new Set() // models that rejected thinkingConfig: retried without it
+const withThinking = (model, config, level = THINKING_LEVEL) =>
+  level === 'OFF' || noThinking.has(model) ? config : { ...config, thinkingConfig: { thinkingLevel: level } }
+
 const RETRYABLE = new Set([429, 500, 502, 503, 504])
 /** A 429 that is a quota (per-day / billing) limit, not a short burst: retrying won't help. */
 const isQuotaExhausted = (e) => e?.status === 429 && /exceeded your current quota|PerDay|free_tier/i.test(String(e.message))
@@ -40,7 +46,8 @@ const sleep = (ms, signal) =>
  * A model that is gone for this account (404), or a call that hangs past CALL_TIMEOUT_MS, moves on straight away.
  * Within one conversation the model only changes when a call fails, never mid-turn.
  */
-export async function generate(params, { log } = {}) {
+export async function generate(params, { log, thinking } = {}) {
+  const level = thinking ? String(thinking).trim().toUpperCase() : THINKING_LEVEL
   const signal = params.config?.abortSignal
   const models = [params.model || MODEL, ...FALLBACK_MODELS.filter((m) => m !== (params.model || MODEL))]
   let lastError
@@ -52,7 +59,7 @@ export async function generate(params, { log } = {}) {
         return await getClient().models.generateContent({
           ...params,
           model,
-          config: { ...params.config, abortSignal: signal ? AbortSignal.any([signal, callTimeout]) : callTimeout },
+          config: withThinking(model, { ...params.config, abortSignal: signal ? AbortSignal.any([signal, callTimeout]) : callTimeout }, level),
         })
       } catch (e) {
         lastError = e
@@ -62,6 +69,12 @@ export async function generate(params, { log } = {}) {
           break
         }
         if (!(e instanceof ApiError)) throw e
+        if (e.status === 400 && /thinking/i.test(String(e.message)) && !noThinking.has(model)) {
+          log?.(`model ${model} does not accept thinkingLevel ${level}; retrying without it`)
+          noThinking.add(model)
+          attempt--
+          continue
+        }
         if (isQuotaExhausted(e)) {
           quotaHits++
           log?.(`model ${model}: quota exhausted (${String(e.message).match(/limit: \d+/)?.[0] || 'daily limit'}), trying the next one`)
