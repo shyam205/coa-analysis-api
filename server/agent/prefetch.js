@@ -2,7 +2,7 @@
 // promising pages and COA documents in parallel. Agent 2 then usually needs a single model call.
 // Uses the same toolbox, so every rule (robots.txt, allowed URLs, budgets, URL ledger) still applies.
 import { PRODUCT_URL } from '../fetcher.js'
-import { urlKey } from './tools.js'
+import { findShellPages, urlKey } from './tools.js'
 
 const MAX_LIKELY_PAGES = Number(process.env.FAST_MAX_PAGES || 4) // testing / lab / COA / FAQ pages
 const MAX_PRODUCTS = Number(process.env.FAST_MAX_PRODUCTS || 6) // product pages ([likely] first, then a spread)
@@ -11,7 +11,7 @@ const MAX_IMAGES = Number(process.env.FAST_MAX_IMAGES || 8) // COA report images
 const PAGE_TIMEOUT_MS = 6000
 const PDF_TIMEOUT_MS = 10000
 
-const COA_WORDS = /(coa|certificate|lab[-_ ]?(test|result|report)s?|third[-_ ]party|batch|lot[-_ ]?(number|lookup)|test(ing)?[-_ ]?results?|analysis)/i
+const COA_WORDS = /(coa|certificate|lab[-_ ]?(test|result|report)s?|third[-_ ]party|batch|lot[-_ ]?(number|lookup)|\blots?\b|\bqr\b|view[-_ ]?(results?|reports?)|test(ing)?[-_ ]?results?|analysis)/i
 const PDF = /\.pdf(\?|$)/i
 const IMAGE = /\.(jpe?g|png|webp|gif)(\?|$)/i
 
@@ -124,6 +124,8 @@ export async function prefetchStore({ origin, candidates, toolbox, report, log }
     .map((f) => ({ url: f.url, kind: kindOf(f.url, origin), why: f.title || 'opened automatically' }))
   const notes = []
   if (!likelyPages.length && !likelyProducts.length) notes.push('No COA-related pages were found in the sitemap; pages were chosen from the homepage links and a sample of products.')
+  const shells = findShellPages(toolbox.state, origin)
+  if (shells.length) notes.push(`${shells.length} page(s) returned the homepage's content instead of their own: this site builds pages with JavaScript, so their product details and COA links could not be read: ${shells.slice(0, 6).join(', ')}. Do NOT report these as product pages with testing information.`)
   if (coaDocuments.length > pdfs.length) notes.push(`${coaDocuments.length - pdfs.length} linked document(s) were not read automatically (images, lab portals or over the PDF budget).`)
   return { pages, coa_documents: coaDocuments, category_guess: 'other', notes, pdfTexts }
 }

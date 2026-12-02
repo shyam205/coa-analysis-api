@@ -85,7 +85,7 @@ export async function runScan({ url, report, signal, deadline, log = () => {}, a
   const rawEvidence = await extractor({ ...ctx, crawl, deadline })
 
   // Drop anything that points at a URL we never fetched.
-  const { evidence, dropped } = pruneEvidence(rawEvidence, toolbox.state)
+  const { evidence, dropped } = pruneEvidence(rawEvidence, toolbox.state, origin)
   if (dropped.length) log(`dropped ${dropped.length} unverified finding(s): ${dropped.slice(0, 5).join(', ')}`)
   if (evidence.category_guess === 'other' && crawl.category_guess) evidence.category_guess = crawl.category_guess
 

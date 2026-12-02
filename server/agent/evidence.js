@@ -1,11 +1,12 @@
 // Post-processing of Agent 2's evidence, in plain code:
 //  1. pruneEvidence: drops every finding whose URL was not actually fetched during the scan.
 //  2. buildFindings: turns the evidence into the list of findings the widget shows.
-import { urlKey } from './tools.js'
+import { findShellPages, urlKey } from './tools.js'
 import { PRODUCT_URL } from '../fetcher.js'
 
 const arr = (v) => (Array.isArray(v) ? v : [])
-const SIGNALS = ['batch_lookup', 'matching_instructions', 'email_request', 'qr_mention', 'homepage_testing_claim']
+const found = (v) => Boolean(v && typeof v === 'object' && v.found)
+const SIGNALS = ['batch_lookup', 'published_lots', 'matching_instructions', 'email_request', 'qr_mention', 'homepage_testing_claim']
 const CATEGORIES = ['baby', 'sports', 'supplements', 'food', 'cosmetics', 'pet', 'other']
 const METHODS = ['product_page', 'separate_page', 'batch_lookup', 'email', 'none']
 const str = (v, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -15,7 +16,7 @@ const strOrNull = (v, max = 120) => (typeof v === 'string' && v.trim() ? v.trim(
  * @param {object} raw evidence from Agent 2
  * @param {{ fetchedKeys: Set<string>, linkedKeys: Set<string>, coaWidgets?: Map<string, {url:string,title:string,provider:string}> }} state toolbox state
  */
-export function pruneEvidence(raw, state) {
+export function pruneEvidence(raw, state, origin) {
   const ev = raw && typeof raw === 'object' ? raw : {}
   // Same host + path as a fetched URL also counts (models sometimes drop a ?v= cache-buster).
   const fetchedPaths = new Set([...state.fetchedKeys].map((k) => k.split('?')[0]))
@@ -61,8 +62,43 @@ export function pruneEvidence(raw, state) {
       out[key] = { found: false, url: null }
     }
   }
+  // Pages that were only the homepage's JavaScript shell can't show anything about the product: drop them.
+  const shells = state.mainText && origin ? findShellPages(state, origin) : []
+  const shellKeys = new Set(shells.map(urlKey))
+  out.js_shell_pages = shells
+  out.products_checked = out.products_checked.filter((p) => {
+    if (!shellKeys.has(urlKey(p.url))) return true
+    dropped.push(`product (JavaScript shell): ${p.url}`)
+    return false
+  })
   addCoaWidgets(out, [...(state.coaWidgets?.values() || [])])
+  addLotAccess(out, [...(state.lotAccess?.values() || [])])
   return { evidence: out, dropped }
+}
+
+/**
+ * Lot access detected in code on fetched pages (browse published lots, open results by QR, look up by lot,
+ * results shown on the page). Added even when the extractor missed them; the extractor's own finds are kept.
+ */
+function addLotAccess(out, pages) {
+  const first = (test) => pages.find(test)?.url || null
+  const lookup = first((p) => p.lookup)
+  const list = first((p) => p.list)
+  const qr = first((p) => p.qr === 'mention') || first((p) => p.qr === 'lot_page')
+  if (lookup && !out.batch_lookup.found) out.batch_lookup = { found: true, url: lookup }
+  if (list && !out.published_lots.found) out.published_lots = { found: true, url: list }
+  if (out.qr_mention.found) out.qr_results = { found: true, url: out.qr_mention.url, kind: 'mention' }
+  else if (qr) {
+    const kind = pages.find((p) => p.url === qr).qr
+    out.qr_results = { found: true, url: qr, kind }
+    if (kind === 'mention') out.qr_mention = { found: true, url: qr }
+  } else out.qr_results = { found: false, url: null, kind: null }
+  out.results_pages = pages.filter((p) => p.results).map((p) => p.url)
+  if ((lookup || out.batch_lookup.found) && !out.access_methods.includes('batch_lookup')) out.access_methods = [...out.access_methods.filter((m) => m !== 'none'), 'batch_lookup']
+  if ((out.published_lots.found || out.results_pages.length) && !out.access_methods.includes('separate_page')) out.access_methods = [...out.access_methods.filter((m) => m !== 'none'), 'separate_page']
+  for (const p of pages) if ((p.list || p.lookup || p.results) && !PRODUCT_URL.test(p.url) && !out.testing_pages.some((t) => urlKey(t.url) === urlKey(p.url))) {
+    out.testing_pages.push({ url: p.url, summary: p.list ? 'Lists published lots with their results.' : p.lookup ? 'Lot lookup: enter a lot number to see its results.' : 'Lab results shown on the page.' })
+  }
 }
 
 /**
@@ -115,6 +151,19 @@ export function buildFindings(ev, categoryName) {
   const testing = ev.testing_pages
   const widgets = arr(ev.coa_widgets)
   const widgetProducts = products.filter((p) => p.coa_widget)
+  const onPage = arr(ev.results_pages)
+  const lots = found(ev.published_lots)
+  const lookup = found(ev.batch_lookup)
+  const qr = found(ev.qr_results) || found(ev.qr_mention)
+  const qrUrl = ev.qr_results?.url || ev.qr_mention?.url
+  const lotWays = [
+    ['browse published lots', lots, ev.published_lots?.url],
+    ['open results by QR', qr, qrUrl],
+    ['look up by lot', lookup, ev.batch_lookup?.url],
+  ]
+  const haveWays = lotWays.filter((w) => w[1])
+  const shells = arr(ev.js_shell_pages)
+  const jsNote = shells.length ? ` This site builds its pages with JavaScript, so ${shells.length} page${shells.length === 1 ? '' : 's'} (including product pages) couldn’t be read by the scanner; COAs shown there may be missed.` : ''
   const panel = widgets.length ? `${widgets[0].provider === 'LabTested' ? 'LabTested' : 'embedded'} lab-report panel` : ''
   const f = []
   const add = (id, label, status, text, urls = []) => f.push({ id, label, status, text, urls: [...new Set(urls.filter(Boolean))] })
@@ -126,29 +175,43 @@ export function buildFindings(ev, categoryName) {
   if (widgets.length) {
     const where = products.length ? `on ${widgetProducts.length} of ${products.length} product page${s(products.length)} reviewed` : 'on the store'
     add('availability', 'COA availability', 'found', `COA found: lab results shown ${where} (${panel})${docs.length ? `, plus ${docs.length} report file${s(docs.length)}` : ''}.`, [...widgets.map((w) => w.url), ...docs.map((d) => d.url)])
-  } else if (!docs.length) add('availability', 'COA availability', 'missing', ev.email_request.found ? 'No reports published; they are available on request only.' : 'No lab reports found on the pages we reviewed.', [ev.email_request.url])
+  } else if (!docs.length && (onPage.length || lots || lookup)) {
+    const how = haveWays.map((w) => w[0]).join(', ')
+    add('availability', 'COA availability', onPage.length ? 'found' : 'partial', onPage.length ? `COA found: lab results are published on the site itself${how ? ` (${how})` : ''}, without PDF files.` : `Results are published through ${how}, but we couldn’t read the results themselves.${jsNote || ' They may load with JavaScript.'}`, [...onPage, ...haveWays.map((w) => w[2])])
+  } else if (!docs.length && shells.length) add('availability', 'COA availability', 'partial', `Couldn’t confirm.${jsNote}`, shells.slice(0, 5))
+  else if (!docs.length) add('availability', 'COA availability', 'missing', ev.email_request.found ? 'No reports published; they are available on request only.' : 'No lab reports found on the pages we reviewed.', [ev.email_request.url])
   else if (products.length && withCoa.length >= products.length * 0.75 && realDocs.length) add('availability', 'COA availability', 'found', `Reports found for ${withCoa.length} of ${products.length} products reviewed.`, docs.map((d) => d.url))
   else add('availability', 'COA availability', 'partial', `Some COAs publicly available: ${docs.length} report${s(docs.length)} found${products.length ? `, linked from ${withCoa.length} of ${products.length} products reviewed` : ''}.`, docs.map((d) => d.url))
 
-  if (ev.batch_lookup.found || (products.length && withCoa.length === products.length)) add('accessibility', 'COA accessibility', 'found', ev.batch_lookup.found ? 'Customers can look up a report directly.' : 'Every product page reviewed links straight to its report.', [ev.batch_lookup.url, ...withCoa.map((p) => p.url)])
+  if (lookup || lots || (products.length && withCoa.length === products.length)) add('accessibility', 'COA accessibility', 'found', lookup || lots ? `Customers can reach results directly (${haveWays.map((w) => w[0]).join(', ')}).` : 'Every product page reviewed links straight to its report.', [...haveWays.map((w) => w[2]), ...withCoa.map((p) => p.url)])
   else if (testing.length || withCoa.length) add('accessibility', 'COA accessibility', 'partial', testing.length ? `Reports reachable through ${pathOf(testing[0].url)}${withCoa.length ? ' and some product pages' : ', not from product pages'}.` : 'A report link appears on some product pages but not on others.', [...testing.map((t) => t.url), ...withCoa.map((p) => p.url)])
   else add('accessibility', 'COA accessibility', 'missing', ev.email_request.found ? 'Available on request only.' : 'Hard to locate; no path to reports found from the pages reviewed.', [ev.email_request.url])
 
-  if (!products.length) add('product_pages', 'Product-page testing information', 'missing', 'No product pages could be reviewed.')
+  if (!products.length && shells.length) add('product_pages', 'Product-page testing information', 'partial', `Product pages couldn’t be read.${jsNote}`, shells.slice(0, 5))
+  else if (!products.length) add('product_pages', 'Product-page testing information', 'missing', 'No product pages could be reviewed.')
   else {
     const n = Math.max(withInfo.length, withCoa.length)
     add('product_pages', 'Product-page testing information', n === products.length ? 'found' : n ? 'partial' : 'missing', n ? `Present on ${n} of ${products.length} product pages reviewed.` : 'Limited visibility on product pages.', products.map((p) => p.url))
   }
 
-  if (ev.batch_lookup.found) add('batch', 'Batch or lot identification', 'found', 'A lot lookup lets customers match their pack to its report.', [ev.batch_lookup.url])
+  if (lookup || qr || lots) add('batch', 'Batch or lot identification', 'found', `Customers can match their pack to its results: ${haveWays.map((w) => w[0]).join(', ')}.`, haveWays.map((w) => w[2]))
   else if (withBatch.length) add('batch', 'Batch or lot identification', withBatch.length === docs.length && ev.matching_instructions.found ? 'found' : 'partial', `Lot numbers appear on ${withBatch.length} of ${docs.length} reports${ev.matching_instructions.found ? ', with instructions for matching a pack' : ', but there is no way to match a pack to its report'}.`, [...withBatch.map((d) => d.url), ev.matching_instructions.url])
   else if (widgets.length) add('batch', 'Batch or lot identification', 'partial', `Lot details may be shown inside the ${panel}, but we couldn’t read them from the page.`, widgets.map((w) => w.url))
   else add('batch', 'Batch or lot identification', 'missing', docs.length ? 'Reports are not linked to individual batches or lots.' : 'No lot reference found.')
 
-  if (widgets.length && !scanned.length) add('format', 'COA presentation format', 'found', `Results are shown in an interactive ${panel} on the page, readable on a phone.`, widgets.map((w) => w.url))
+  if (onPage.length && !scanned.length) add('format', 'COA presentation format', 'found', 'Results are shown as text on the page, readable on a phone.', onPage)
+  else if (widgets.length && !scanned.length) add('format', 'COA presentation format', 'found', `Results are shown in an interactive ${panel} on the page, readable on a phone.`, widgets.map((w) => w.url))
   else if (!docs.length) add('format', 'COA presentation format', 'partial', 'No public reports to assess.')
   else if (scanned.length) add('format', 'COA presentation format', 'partial', `${scanned.length} report${scanned.length === 1 ? ' is a scanned image' : 's are scanned images'}, hard to read on a phone.`, scanned.map((d) => d.url))
   else add('format', 'COA presentation format', testing.length ? 'found' : 'partial', testing.length ? 'Readable reports with a page that brings them together.' : 'Reports are PDF downloads with no summary.', docs.map((d) => d.url))
+
+  // The three ways a shopper can get to the results for the lot in their hand.
+  const missingWays = lotWays.filter((w) => !w[1]).map((w) => w[0])
+  add('lot_access', 'Ways to find a lot’s results', haveWays.length === 3 ? 'found' : haveWays.length ? 'partial' : 'missing',
+    haveWays.length
+      ? `Available: ${haveWays.map((w) => w[0]).join(', ')}.${missingWays.length ? ` Not found: ${missingWays.join(', ')}.` : ''}`
+      : 'Shoppers can’t browse published lots, open results by QR or look up a lot number.',
+    haveWays.map((w) => w[2]))
 
   const claim = ev.homepage_testing_claim
   if (claim.found && withInfo.length) add('visibility', 'Visibility of testing information', 'found', 'Testing is shown on the homepage and on product pages.', [claim.url])

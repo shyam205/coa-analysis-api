@@ -18,6 +18,7 @@ const COA_HINT = /(coa|lab|test|certificate|analysis|batch|lot|result|report)/i
 // so the server only sees an empty placeholder tag; we detect the placeholder itself.
 const COA_WIDGETS = [
   { provider: 'LabTested', test: /<labtested-widget\b|\/\/app\.labtested\.co\//i },
+  { provider: 'TrueBatch', test: /<truebatch-[a-z0-9-]+\b|<script\b[^>]*\bsrc\s*=\s*["'][^"']*truebatch[^"']*["']/i },
 ]
 // Any other custom element or script whose name says COA / lab report / lab results.
 // (custom element names must contain a hyphen; the keyword must be a whole name segment, so "coach-marks" doesn't match)
@@ -28,6 +29,40 @@ export function detectCoaWidget(html) {
   const known = COA_WIDGETS.find((w) => w.test.test(html))
   if (known) return known.provider
   return GENERIC_WIDGET.test(html) ? 'an embedded lab-report widget' : null
+}
+
+// ---------- lot access: the three ways a shopper can reach the results for their own lot ----------
+// Detected in code from the HTML, so the result never depends on the model noticing.
+const LOT_INPUT = /<input\b[^>]*\b(?:name|id|placeholder|aria-label)\s*=\s*["'][^"']*\b(?:lot|batch)/i
+const LOT_FORM = /<form\b[^>]*\baction\s*=\s*["'][^"']*\b(?:lot|batch)/i
+const LOOKUP_TEXT = /\b(?:enter|type|search)\b[^.\n]{0,40}\b(?:lot|batch)\b[^.\n]{0,20}\b(?:number|code|no\.?|#)|\b(?:find|look\s?up|search(?: for)?)\s+(?:your|a|by)\s+(?:lot|batch)\b|\b(?:lot|batch)\s+(?:lookup|look-up|search|finder|checker)\b/i
+const LOT_HEADER = /<t[hd]\b[^>]*>\s*(?:<[^>]+>\s*)*(?:lot|batch)(?:\s*(?:no\.?|number|#|code|id))?\s*(?:<[^>]+>\s*)*<\/t[hd]>/i
+const VIEW_RESULT = /\b(?:view|see|open|download)\s+(?:the\s+)?(?:results?|reports?|coa|certificate|lab report)\b/gi
+const LIST_TEXT = /\b(?:all|every|published|browse|past|previous)\b[^.\n]{0,30}\b(?:lots|batches)\b|\bbatch results\b|\blot results\b/i
+const LOT_CODE = /\b(?:lot|batch)\s*(?:#|no\.?|number|code|id)?\s*[:\-]?\s*([A-Z0-9]*\d[A-Z0-9-]{2,})\b/gi
+const QR_TEXT = /\bQR\b[^.\n]{0,80}\b(?:scan|pack|packag|bottle|label|pouch|lot|batch|results?|reports?|coa)|\b(?:scan|pack|packag|bottle|label|pouch|lot|batch|results?|reports?|coa)\w*[^.\n]{0,80}\bQR\b/i
+const LOT_URL = /(?:\/(?:lots?|batch(?:es)?)\/[A-Za-z0-9-]{3,}|[?&](?:lot|batch)(?:_?(?:no|number|code|id))?=[A-Za-z0-9-]{3,})/i
+// lab-result style values only (ppb, ppm, cfu, per-kg / per-gram units, not detected), not nutrition facts like "25 mg"
+const RESULT_VALUE = /\b\d+(?:\.\d+)?\s*(?:ppb|ppm|ppt|cfu(?:\/g)?|(?:µg|ug|mcg|mg)\/(?:kg|g|l))(?=\W|$)|\bnot detected\b|\bND\b|<\s*\d+(?:\.\d+)?\s*(?:ppb|ppm|cfu|(?:µg|ug|mcg|mg)\/)/gi
+
+/**
+ * Which lot-access methods this page shows. Each flag is true when found.
+ * @returns {{ lookup: boolean, list: boolean, qr: false | 'mention' | 'lot_page', results: boolean } | null}
+ */
+export function detectLotAccess(html, mainText, url) {
+  const results = (mainText.match(RESULT_VALUE) || []).length >= 3 && /\b(lot|batch|lab|test(ed|ing)?|results?)\b/i.test(mainText)
+  const lookup = LOT_INPUT.test(html) || LOT_FORM.test(html) || (LOOKUP_TEXT.test(mainText) && /<input\b/i.test(html))
+  const codes = new Set([...mainText.matchAll(LOT_CODE)].map((m) => m[1].toUpperCase()))
+  const views = (mainText.match(VIEW_RESULT) || []).length
+  const rows = (html.match(/<tr\b/gi) || []).length
+  const list = (LOT_HEADER.test(html) && rows >= 3) || codes.size >= 3 || (views >= 3 && (LIST_TEXT.test(mainText) || codes.size >= 1 || /\b(lot|batch)\b/i.test(mainText)))
+  let path = ''
+  try {
+    const u = new URL(url)
+    path = u.pathname + u.search
+  } catch {}
+  const qr = QR_TEXT.test(mainText) ? 'mention' : LOT_URL.test(path) && results ? 'lot_page' : false
+  return lookup || list || qr || results ? { lookup, list, qr, results } : null
 }
 
 const urlSchema = { type: 'object', properties: { url: { type: 'string', description: 'Absolute URL' } }, required: ['url'], additionalProperties: false }
@@ -127,6 +162,7 @@ export const REPORT_EVIDENCE_TOOL = {
         },
       },
       batch_lookup: signal,
+      published_lots: signal,
       matching_instructions: signal,
       email_request: signal,
       qr_mention: signal,
@@ -135,7 +171,7 @@ export const REPORT_EVIDENCE_TOOL = {
       notes: { type: 'array', items: { type: 'string' } },
     },
     required: [
-      'category_guess', 'products_checked', 'testing_pages', 'coa_documents', 'batch_lookup', 'matching_instructions',
+      'category_guess', 'products_checked', 'testing_pages', 'coa_documents', 'batch_lookup', 'published_lots', 'matching_instructions',
       'email_request', 'qr_mention', 'homepage_testing_claim', 'access_methods', 'notes',
     ],
     additionalProperties: false,
@@ -189,6 +225,39 @@ function extractLinks(html, baseUrl) {
     .filter(Boolean)
 }
 
+// ---------- JavaScript-only sites ----------
+const shingles = (text) => {
+  const w = text.toLowerCase().split(/\W+/).filter(Boolean)
+  const out = new Set()
+  for (let i = 0; i + 3 <= w.length; i++) out.add(w.slice(i, i + 3).join(' '))
+  return out
+}
+const similarity = (a, b) => {
+  if (!a.size || !b.size) return 0
+  let same = 0
+  for (const x of a) if (b.has(x)) same++
+  return same / Math.max(a.size, b.size)
+}
+
+/**
+ * Pages whose HTML is just the homepage again: sites built with React/Vue etc. send the same shell for
+ * every URL and draw the real page (product details, COA buttons) with JavaScript in the browser.
+ * The scanner doesn't run JavaScript, so what these pages "say" is really the homepage.
+ * @returns {string[]} URLs of the shell pages (never the homepage itself)
+ */
+export function findShellPages(state, origin) {
+  const homeKey = urlKey(origin)
+  const home = state.mainText.get(homeKey)
+  if (!home || home.length < 200) return []
+  const homeSet = shingles(home)
+  const out = []
+  for (const [key, text] of state.mainText) {
+    if (key === homeKey) continue
+    if (similarity(homeSet, shingles(text)) >= 0.85) out.push(state.fetched.find((f) => urlKey(f.url) === key)?.url || key)
+  }
+  return out
+}
+
 // ---------- state shared across one scan (both agents) ----------
 
 /**
@@ -207,6 +276,8 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
     linkedKeys: new Set(), // every link seen on a fetched page (rule 2 exception + coa_link check)
     pageText: new Map(), // urlKey -> tool output text, handed to the extractor
     coaWidgets: new Map(), // urlKey -> { url, title, provider } for pages with an embedded lab-report widget
+    mainText: new Map(), // urlKey -> visible main text (first 6000 chars), used to spot JavaScript-only page shells
+    lotAccess: new Map(), // urlKey -> { url, lookup, list, qr, results } (browse lots / QR / lot lookup / results on the page)
     links: [], // { url, text, from } for every link / report image / embed seen (used by the fast prefetch)
   }
   const linkedRaw = new Set()
@@ -305,6 +376,9 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
 
     const widget = detectCoaWidget(html)
     if (widget) state.coaWidgets.set(urlKey(finalUrl), { url: finalUrl, title, provider: widget })
+    state.mainText.set(urlKey(finalUrl), mainText.slice(0, 6000))
+    const lot = detectLotAccess(mainHtml, mainText, finalUrl)
+    if (lot) state.lotAccess.set(urlKey(finalUrl), { url: finalUrl, ...lot })
 
     const dedupe = (links) => [...new Map(links.map((l) => [l.url, l])).values()]
     markFetched(check.url.href, finalUrl)
@@ -316,6 +390,17 @@ export function createToolbox({ origin, fetcher, robots, maxFetches, maxPdfs }) 
       mainText.length < 200 ? 'NOTE: very little visible text. The page may be JavaScript-rendered or empty.' : null,
       widget
         ? `\n== EMBEDDED LAB-REPORT WIDGET ==\nThis page embeds ${widget === 'LabTested' ? 'the LabTested lab-report widget' : widget}. It loads the COA / lab test results in the shopper's browser, so the results are NOT in the text below, but shoppers do see them on this page. Count it as a COA shown on this page: for a product page set coa_link to this page's URL and testing_info to true.`
+        : null,
+      lot
+        ? `\n== LOT ACCESS FOUND ON THIS PAGE ==\n${[
+            lot.list && '- Browse published lots: a list of published lots/batches with their results.',
+            lot.qr === 'mention' && '- Open results by QR: the page says a QR code on the pack opens the results.',
+            lot.qr === 'lot_page' && '- Open results by QR: this is a results page for one specific lot (the kind of page a pack QR code opens).',
+            lot.lookup && '- Look up by lot: shoppers can type a lot/batch number to get its results.',
+            lot.results && '- Lab results are shown as text on this page (not only in a PDF).',
+          ]
+            .filter(Boolean)
+            .join('\n')}`
         : null,
       '',
       '== MAIN CONTENT (header, nav and footer removed) ==',

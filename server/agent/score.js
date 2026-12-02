@@ -20,14 +20,16 @@ export function webScores(ev) {
   const withInfo = products.filter((p) => p.testing_info || p.coa_link)
   const withBatchDocs = docs.filter((d) => d.batch)
   const withBatchPages = products.filter((p) => p.batch_on_page)
-  const hasTestingPage = arr(ev.testing_pages).length > 0 || methods.has('separate_page')
+  const hasTestingPage = arr(ev.testing_pages).length > 0 || methods.has('separate_page') || found(ev.published_lots)
   const coverage = pct(withCoa.length, products.length)
 
-  const avail = clamp((realDocs.length || widgets.length ? 40 : docs.length ? 25 : found(ev.email_request) ? 10 : 0) + coverage * 0.45 + (hasTestingPage ? 15 : 0))
+  const onPage = arr(ev.results_pages) // lab results shown as text on a page (no PDF needed)
+  const lotWays = (found(ev.batch_lookup) ? 1 : 0) + (found(ev.published_lots) ? 1 : 0) + (found(ev.qr_results) || found(ev.qr_mention) ? 1 : 0)
+  const avail = clamp((realDocs.length || widgets.length || onPage.length ? 40 : docs.length ? 25 : found(ev.email_request) ? 10 : 0) + coverage * 0.45 + (hasTestingPage ? 15 : 0))
   const access = clamp(
-    (hasTestingPage ? 25 : 0) + (methods.has('product_page') || withCoa.length ? 20 : 0) + coverage * 0.25 + (found(ev.batch_lookup) ? 20 : 0) + (docs.length || widgets.length ? 10 : found(ev.email_request) ? 5 : 0),
+    (hasTestingPage ? 25 : 0) + (methods.has('product_page') || withCoa.length ? 20 : 0) + coverage * 0.25 + (found(ev.batch_lookup) || found(ev.published_lots) ? 20 : 0) + (docs.length || widgets.length || onPage.length ? 10 : found(ev.email_request) ? 5 : 0),
   )
-  const trace = clamp(pct(withBatchDocs.length, docs.length) * 0.5 + pct(withBatchPages.length, products.length) * 0.15 + (found(ev.batch_lookup) ? 25 : 0) + (found(ev.matching_instructions) ? 10 : 0))
+  const trace = clamp(pct(withBatchDocs.length, docs.length) * 0.5 + pct(withBatchPages.length, products.length) * 0.15 + (found(ev.batch_lookup) ? 25 : 0) + (found(ev.matching_instructions) ? 10 : 0) + lotWays * 10)
   const present = clamp(pct(withInfo.length, products.length) * 0.6 + coverage * 0.25 + (found(ev.homepage_testing_claim) ? 15 : 0))
   return { avail, access, trace, present }
 }

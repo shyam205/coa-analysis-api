@@ -61,7 +61,7 @@ export function compactPage(text, brand = null) {
       if (!/HEADER \/ NAV \/ FOOTER TEXT/.test(section)) out.push(line)
       continue
     }
-    if (section === 'head' || /EMBEDDED|IFRAMES/.test(section)) out.push(line)
+    if (section === 'head' || /EMBEDDED|IFRAMES|LOT ACCESS/.test(section)) out.push(line)
     else if (/^MAIN CONTENT/.test(section)) {
       if (line.trim().length > 2) main.push(line.trim())
     } else if (/^LINKS IN MAIN/.test(section)) {

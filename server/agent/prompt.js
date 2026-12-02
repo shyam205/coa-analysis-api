@@ -55,9 +55,12 @@ ${SHARED_RULES}
    - a COA link on the product page
    - a separate lab results page
    - a batch or lot lookup tool (enter a lot number and get a report)
+   - a published list of lots/batches shoppers can browse, each with its results (no lot code needed)
    - instructions telling shoppers how to match their pack's lot number to a report
    - "email us for the report" / "available on request"
-   - QR codes mentioned on packaging
+   - QR codes on the pack that open the results for that lot (or a results page for one specific lot)
+   Pages marked "== LOT ACCESS FOUND ON THIS PAGE ==" were checked in code: report what they list.
+   Results shown as text on a page (a table of analytes and values) count as published results even when there is no PDF.
 5. A product counts as covered if its own page links to a COA, or if a testing page or blog post names that product next to a COA link.
 6. When done, call report. Do not write any other final answer.
 
@@ -72,6 +75,7 @@ ${SHARED_RULES}
     { "url": "", "found_on": "", "product": "", "batch": "or null", "lab": "or null", "date": "or null", "has_results": true, "scanned_image": false }
   ],
   "batch_lookup": { "found": false, "url": null },
+  "published_lots": { "found": false, "url": null },
   "matching_instructions": { "found": false, "url": null },
   "email_request": { "found": false, "url": null },
   "qr_mention": { "found": false, "url": null },
